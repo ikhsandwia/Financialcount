@@ -685,12 +685,12 @@ function editCat(id){
  <div class="field"><label for="cPocket">Kantong bawaan</label><select id="cPocket">${pocketOptions(ex?ex.pocketId:(activePockets()[0]||{}).id,true)}</select><div class="hint">Saat kategori ini dipilih, kantong ini terpilih otomatis.</div></div>
  <label class="check"><input type="checkbox" id="cCount" ${!ex||ex.counts?'checked':''}> Dihitung di saving rate</label>
  ${ex?`<label class="check"><input type="checkbox" id="cArch" ${ex.archived?'checked':''}> Arsipkan</label>`:''}
- <div class="err" id="err"></div><button class="btn full" id="cSave">Simpan</button>${ex&&!used?`<button class="btn danger full" style="margin-top:10px" id="cDel">Hapus kategori</button>`:''}${used?'<div class="hint">Kategori yang sudah dipakai hanya bisa diarsip.</div>':''}`,s=>{
+ <div class="err" id="err"></div><button class="btn full" id="cSave">Simpan</button>${ex?`<button class="btn danger full" style="margin-top:10px" id="cDel">Hapus kategori</button>`:''}`,s=>{
   const q=x=>s.querySelector(x);
   q('#cSave').onclick=()=>{const name=q('#cName').value.trim();if(!name)return q('#err').textContent='Nama kategori wajib diisi.';
    const v={name,pocketId:q('#cPocket').value,counts:q('#cCount').checked,archived:q('#cArch')?q('#cArch').checked:false};
    if(ex)Object.assign(ex,v);else D.categories.push(Object.assign(v,{id:uid(),order:D.categories.length+1}));closeSheet();commit('Kategori disimpan');manageCats()};
-  if(q('#cDel'))q('#cDel').onclick=()=>{D.categories=D.categories.filter(c=>c.id!==ex.id);closeSheet();commit('Kategori dihapus');manageCats()};
+  if(q('#cDel'))q('#cDel').onclick=()=>deleteWithMove('cat',ex);
  });
 }
 function manageSrc(){
@@ -705,12 +705,40 @@ function editSrc(id){
  <div class="field"><label for="sGroup">Kelompok</label><select id="sGroup">${SRC_GROUPS.map(g=>`<option ${ex&&ex.group===g?'selected':''}>${g}</option>`).join('')}</select></div>
  <label class="check"><input type="checkbox" id="sCount" ${!ex||ex.counts?'checked':''}> Dihitung di saving rate</label><div class="hint" style="margin-top:0">Matikan untuk hasil jual aset atau reimbursement (bukan pendapatan murni).</div>
  ${ex&&!ex.system?`<label class="check"><input type="checkbox" id="sArch" ${ex.archived?'checked':''}> Arsipkan</label>`:''}
- <div class="err" id="err"></div><button class="btn full" id="sSave">Simpan</button>${ex&&!used&&!ex.system?`<button class="btn danger full" style="margin-top:10px" id="sDel">Hapus sumber</button>`:''}`,s=>{
+ <div class="err" id="err"></div><button class="btn full" id="sSave">Simpan</button>${ex&&!ex.system?`<button class="btn danger full" style="margin-top:10px" id="sDel">Hapus sumber</button>`:''}${ex&&ex.system?'<div class="hint">Sumber Gaji tidak bisa dihapus karena dipakai untuk memulai periode baru. Namanya tetap bisa diubah.</div>':''}`,s=>{
   const q=x=>s.querySelector(x);
   q('#sSave').onclick=()=>{const name=q('#sName').value.trim();if(!name)return q('#err').textContent='Nama sumber wajib diisi.';
    const v={name,group:q('#sGroup').value,counts:q('#sCount').checked,archived:q('#sArch')?q('#sArch').checked:false};
    if(ex)Object.assign(ex,v);else D.sources.push(Object.assign(v,{id:uid(),order:D.sources.length+1}));closeSheet();commit('Sumber disimpan');manageSrc()};
-  if(q('#sDel'))q('#sDel').onclick=()=>{D.sources=D.sources.filter(c=>c.id!==ex.id);closeSheet();commit('Sumber dihapus');manageSrc()};
+  if(q('#sDel'))q('#sDel').onclick=()=>deleteWithMove('src',ex);
+ });
+}
+
+
+/* Hapus kategori/sumber; jika sudah dipakai, pindahkan transaksinya dulu */
+async function deleteWithMove(kind,ex){
+ const isCat=kind==='cat',key=isCat?'categoryId':'sourceId',label=isCat?'kategori':'sumber';
+ const list=isCat?D.categories:D.sources;
+ const back=()=>isCat?manageCats():manageSrc();
+ const others=list.filter(x=>x.id!==ex.id&&!x.archived);
+ if(!others.length){toast('Minimal harus ada satu '+label+' lain');return}
+ const nTx=D.tx.filter(t=>t[key]===ex.id).length,nRec=D.recurring.filter(r=>r[key]===ex.id).length;
+ const finish=to=>{
+  if(to){D.tx.forEach(t=>{if(t[key]===ex.id)t[key]=to});D.recurring.forEach(r=>{if(r[key]===ex.id){r[key]=to;if(isCat)r.pocketId=catOf(to).pocketId}})}
+  if(isCat){D.categories=D.categories.filter(x=>x.id!==ex.id)}else{D.sources=D.sources.filter(x=>x.id!==ex.id)}
+  closeSheet();commit(label[0].toUpperCase()+label.slice(1)+' "'+ex.name+'" dihapus');back();
+ };
+ if(!nTx&&!nRec){if(await confirmBox('Hapus '+label+'?','"'+ex.name+'" belum pernah dipakai dan akan dihapus.','Hapus',true))finish(null);else back();return}
+ const opts=isCat
+  ?allPocketsSorted().map(p=>{const cs=others.filter(c=>c.pocketId===p.id);return cs.length?`<optgroup label="${esc(p.name)}">${cs.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</optgroup>`:''}).join('')
+  :SRC_GROUPS.map(g=>{const ss=others.filter(x=>x.group===g);return ss.length?`<optgroup label="${esc(g)}">${ss.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</optgroup>`:''}).join('');
+ sheet(`<div class="sheethead"><b>Hapus ${label}</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div>
+ <p class="muted" style="font-size:14px;line-height:1.5;margin:0 0 6px">"${esc(ex.name)}" dipakai di <b>${nTx} transaksi</b>${nRec?' dan '+nRec+' jadwal berulang':''}. Pilih ${label} pengganti supaya riwayat dan laporan tetap rapi.</p>
+ <div class="field"><label for="mvTo">Pindahkan ke ${label}</label><select id="mvTo">${opts}</select></div>
+ ${isCat?'<div class="hint">Kantong pada transaksi lama tidak berubah, jadi saldo kantong tetap sama.</div>':''}
+ <div class="btnrow"><button class="btn secondary" id="mvNo">Batal</button><button class="btn danger" id="mvYes">Pindahkan &amp; hapus</button></div>`,s=>{
+  s.querySelector('#mvNo').onclick=()=>{closeSheet();back()};
+  s.querySelector('#mvYes').onclick=()=>finish(s.querySelector('#mvTo').value);
  });
 }
 
