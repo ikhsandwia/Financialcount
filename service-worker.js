@@ -1,7 +1,7 @@
 /* Kantongku service worker
    Setiap kali kamu meng-upload versi baru index.html, NAIKKAN angka VERSION di bawah ini
    supaya iPhone tahu ada pembaruan. Data keuanganmu tidak ikut terhapus. */
-const VERSION = 'v1.0.2';
+const VERSION = 'v2.0.0';
 const CACHE = 'kantongku-' + VERSION;
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
