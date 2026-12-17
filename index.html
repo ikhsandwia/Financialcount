@@ -454,11 +454,11 @@ function editAcc(id){
  const draw=s=>{const q=x=>s.querySelector(x);s.querySelector('#aBody').innerHTML=`<div class="field"><label for="aName">Nama akun</label><input id="aName" maxlength="30" value="${esc(f.name)}" placeholder="Contoh: BCA"></div>
   <div class="lbl">Ikon</div><div class="iconpick">${['bank','phone','cash','trend','wallet','card','piggy','briefcase'].map(i=>`<button type="button" class="${f.icon===i?'sel':''}" data-icon="${i}" aria-label="${i}">${ic(i)}</button>`).join('')}</div>
   <div class="lbl" style="margin-top:12px">Warna</div><div class="swatches">${COLORS.map(c=>`<button type="button" class="swatch ${f.color===c?'sel':''}" style="--pc:${c}" data-color="${c}" aria-label="Warna ${c}"></button>`).join('')}</div>
-  <div class="err" id="err"></div><button class="btn full" id="aSave">Simpan</button>${ex&&!reksOf(ex.id).length?`<button class="btn danger full" style="margin-top:10px" id="aDel">Hapus akun</button>`:''}${ex&&reksOf(ex.id).length?'<div class="hint">Akun yang masih berisi rekening tidak bisa dihapus. Pindahkan atau hapus rekeningnya dulu.</div>':''}`;
+  <div class="err" id="err"></div><button class="btn full" id="aSave">Simpan</button>${ex?`<button class="btn danger full" style="margin-top:10px" id="aDel">Hapus akun</button>`:''}`;
   s.querySelectorAll('[data-icon]').forEach(b=>b.onclick=()=>{f.name=q('#aName').value;f.icon=b.dataset.icon;draw(s)});
   s.querySelectorAll('[data-color]').forEach(b=>b.onclick=()=>{f.name=q('#aName').value;f.color=b.dataset.color;draw(s)});
   q('#aSave').onclick=()=>{f.name=q('#aName').value.trim();if(!f.name)return q('#err').textContent='Nama akun wajib diisi.';if(ex)Object.assign(ex,f);else D.accounts.push(Object.assign(f,{id:uid(),order:D.accounts.length}));closeSheet();commit('Akun disimpan')};
-  if(q('#aDel'))q('#aDel').onclick=()=>{D.accounts=D.accounts.filter(a=>a.id!==ex.id);if(ui.filter.id===ex.id)ui.filter={kind:'all'};closeSheet();commit('Akun dihapus')};
+  if(q('#aDel'))q('#aDel').onclick=()=>deleteAcc(ex);
  };
  sheet(`<div class="sheethead"><b>${ex?'Ubah akun':'Akun baru'}</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div><div id="aBody"></div>`,draw);
 }
@@ -485,11 +485,56 @@ function editRek(id,accId,onDone){
    if(ex)Object.assign(ex,f);else{const r=Object.assign(f,{id:uid(),order:reksOf(f.accountId).length});D.rekening.push(r);if(bal)D.tx.push({id:uid(),type:'adjust',opening:true,date:date||todayStr(),amount:bal,rek:r.id,note:'Saldo awal',createdAt:Date.now()});
     D.pockets.forEach(p=>{if(!p.defaultRek)p.defaultRek=r.id})}
    closeSheet();commit('Rekening disimpan');if(onDone)onDone()};
-  if(q('#rDel'))q('#rDel').onclick=async()=>{if(used){toast('Rekening sudah punya transaksi. Arsipkan saja, atau pindahkan dulu transaksinya.');return}
-   if(await confirmBox('Hapus rekening?','"'+ex.name+'" akan dihapus beserta saldo awalnya.','Hapus',true)){D.tx=D.tx.filter(t=>t.rek!==ex.id);D.rekening=D.rekening.filter(r=>r.id!==ex.id);D.pockets.forEach(p=>{if(p.defaultRek===ex.id)p.defaultRek=null});if(ui.filter.id===ex.id)ui.filter={kind:'all'};commit('Rekening dihapus')}};
+  if(q('#rDel'))q('#rDel').onclick=()=>deleteRek(ex);
  };
  sheet(`<div class="sheethead"><b>${ex?'Ubah rekening':'Rekening baru'}</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div><div id="rBody"></div>`,draw);
 }
+
+/* ===== Hapus rekening / akun ===== */
+const rekUsed=id=>D.tx.some(t=>(t.rek===id&&!(t.type==='adjust'&&t.opening))||t.fromRek===id||t.toRek===id);
+const rekTxCount=id=>D.tx.filter(t=>t.type!=='reset_return'&&!(t.type==='adjust'&&t.opening)&&(t.rek===id||t.fromRek===id||t.toRek===id)).length;
+/* Pindahkan semua jejak rekening `from` ke rekening `to` */
+function moveRekData(from,to){
+ D.tx.forEach(t=>{if(t.rek===from)t.rek=to;if(t.fromRek===from)t.fromRek=to;if(t.toRek===from)t.toRek=to});
+ D.tx=D.tx.filter(t=>!(t.type==='rektransfer'&&t.fromRek===t.toRek));
+ D.recurring.forEach(r=>{if(r.rekId===from)r.rekId=to});D.pockets.forEach(p=>{if(p.defaultRek===from)p.defaultRek=to});D.templates.forEach(t=>t.items.forEach(i=>{if(i.rekId===from)i.rekId=to}));
+}
+/* Buang rekening beserta semua transaksinya */
+function purgeRek(id){
+ D.tx=D.tx.filter(t=>t.rek!==id&&t.fromRek!==id&&t.toRek!==id);D.recurringLog=D.recurringLog.filter(l=>!l.txId||D.tx.some(t=>t.id===l.txId));
+ D.recurring.forEach(r=>{if(r.rekId===id)r.rekId=null});D.pockets.forEach(p=>{if(p.defaultRek===id)p.defaultRek=null});D.templates.forEach(t=>t.items.forEach(i=>{if(i.rekId===id)i.rekId=null}));
+ D.rekening=D.rekening.filter(r=>r.id!==id);if(ui.filter.id===id)ui.filter={kind:'all'};
+}
+async function deleteRek(ex){
+ const n=rekTxCount(ex.id);
+ if(!n){if(await confirmBox('Hapus rekening?','"'+rekLabel(ex.id)+'" akan dihapus beserta saldo awalnya.','Hapus',true)){purgeRek(ex.id);commit('Rekening dihapus')}return}
+ const others=activeReks().filter(r=>r.id!==ex.id);
+ sheet(`<div class="sheethead"><b>Hapus rekening</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div>
+ <p class="muted" style="font-size:14px;line-height:1.5;margin:0 0 8px">"${esc(rekLabel(ex.id))}" punya <b>${n} transaksi</b> (saldo ${esc(rp(rekBal(ex.id)))}). Pilih yang terjadi dengan transaksinya:</p>
+ ${others.length?`<div class="glass card"><b>Pindahkan ke rekening lain</b><div class="hint" style="margin-top:2px">Riwayat & saldo tetap ada, hanya pindah rekening. Cocok untuk rekening duplikat.</div><div class="field"><select id="mvRek">${rekOptions(others[0].id).replace(new RegExp('<option value="'+ex.id+'"[^<]*</option>'),'')}</select></div><button class="btn full" id="mvGo">Pindahkan &amp; hapus rekening</button></div>`:''}
+ <div class="glass card"><b>Hapus beserta transaksinya</b><div class="hint" style="margin-top:2px">Semua transaksi rekening ini ikut terhapus permanen.</div><button class="btn danger full" style="margin-top:10px" id="purgeGo">Hapus semuanya</button></div>`,s=>{
+  if(s.querySelector('#mvGo'))s.querySelector('#mvGo').onclick=()=>{const to=s.querySelector('#mvRek').value;moveRekData(ex.id,to);D.rekening=D.rekening.filter(r=>r.id!==ex.id);if(ui.filter.id===ex.id)ui.filter={kind:'all'};closeSheet();commit('Transaksi dipindah ke '+rekLabel(to)+', rekening dihapus')};
+  s.querySelector('#purgeGo').onclick=async()=>{if(await confirmBox('Yakin hapus semuanya?',n+' transaksi di "'+rekLabel(ex.id)+'" akan dihapus permanen dan tidak bisa dibatalkan.','Hapus permanen',true)){purgeRek(ex.id);commit('Rekening & transaksinya dihapus')}};
+ });
+}
+async function deleteAcc(ex){
+ const rs=reksOf(ex.id);
+ const drop=()=>{D.accounts=D.accounts.filter(a=>a.id!==ex.id);if(ui.filter.id===ex.id)ui.filter={kind:'all'}};
+ if(!rs.length){if(await confirmBox('Hapus akun?','Akun "'+ex.name+'" kosong dan akan dihapus.','Hapus',true)){drop();commit('Akun dihapus')}return}
+ const n=sum(rs,r=>rekTxCount(r.id)),otherAcc=D.accounts.filter(a=>a.id!==ex.id),otherReks=activeReks().filter(r=>r.accountId!==ex.id);
+ if(!n){if(await confirmBox('Hapus akun?','Akun "'+ex.name+'" beserta '+rs.length+' rekening di dalamnya (belum ada transaksi) akan dihapus.','Hapus',true)){rs.forEach(r=>purgeRek(r.id));drop();commit('Akun dihapus')}return}
+ sheet(`<div class="sheethead"><b>Hapus akun ${esc(ex.name)}</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div>
+ <p class="muted" style="font-size:14px;line-height:1.5;margin:0 0 8px">Akun ini berisi <b>${rs.length} rekening</b> dengan <b>${n} transaksi</b>. Pilih caranya:</p>
+ ${otherAcc.length?`<div class="glass card"><b>Pindahkan rekeningnya ke akun lain</b><div class="hint" style="margin-top:2px">Rekening & riwayatnya tetap utuh, hanya pindah akun.</div><div class="field"><select id="toAcc">${otherAcc.map(a=>`<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select></div><button class="btn full" id="accMove">Pindahkan &amp; hapus akun</button></div>`:''}
+ ${otherReks.length?`<div class="glass card"><b>Gabungkan transaksinya ke satu rekening</b><div class="hint" style="margin-top:2px">Semua transaksi dipindah ke rekening ini, lalu akun & rekeningnya dihapus. Cocok untuk akun duplikat.</div><div class="field"><select id="toRek">${otherReks.map(r=>`<option value="${esc(r.id)}">${esc(rekLabel(r.id))}</option>`).join('')}</select></div><button class="btn full" id="accMerge">Gabungkan &amp; hapus akun</button></div>`:''}
+ <div class="glass card"><b>Hapus beserta semua transaksinya</b><div class="hint" style="margin-top:2px">${n} transaksi ikut terhapus permanen.</div><button class="btn danger full" style="margin-top:10px" id="accPurge">Hapus semuanya</button></div>`,s=>{
+  const q=x=>s.querySelector(x);
+  if(q('#accMove'))q('#accMove').onclick=()=>{const to=q('#toAcc').value;rs.forEach(r=>{r.accountId=to;r.order=reksOf(to).length});drop();closeSheet();commit('Rekening dipindah ke '+acOf(to).name+', akun dihapus')};
+  if(q('#accMerge'))q('#accMerge').onclick=()=>{const to=q('#toRek').value;rs.forEach(r=>{moveRekData(r.id,to);D.rekening=D.rekening.filter(x=>x.id!==r.id)});drop();closeSheet();commit('Transaksi digabung ke '+rekLabel(to)+', akun dihapus')};
+  q('#accPurge').onclick=async()=>{if(await confirmBox('Yakin hapus semuanya?','Akun "'+ex.name+'", '+rs.length+' rekening, dan '+n+' transaksi akan dihapus permanen.','Hapus permanen',true)){rs.forEach(r=>purgeRek(r.id));drop();commit('Akun dihapus')}};
+ });
+}
+
 function adjustRek(id){
  const b=rekBal(id);
  sheet(`<div class="sheethead"><b>Sesuaikan saldo</b><button class="close" data-act="close" aria-label="Tutup">${ic('close')}</button></div>
@@ -672,10 +717,10 @@ function reportRanges(){
  return ms.map(m=>{const[y,mm]=m.split('-').map(Number);return{key:m,start:m+'-01',end:m+'-'+pad(dim(y,mm)),name:MONTHS[mm-1]+' '+y,label:MON3[mm-1]}});
 }
 function short(n){const a=Math.abs(n);return (n<0?'−':'')+(a>=1e9?(a/1e9).toFixed(1).replace(/\.0$/,'').replace('.',',')+'M':a>=1e6?(a/1e6).toFixed(1).replace(/\.0$/,'').replace('.',',')+'jt':a>=1e3?Math.round(a/1e3)+'rb':String(a))}
-function donut(entries){
- const tot=sum(entries,e=>e.v);if(!tot)return '<div class="empty">Belum ada pemasukan.</div>';const R=52,C=2*Math.PI*R;let off=0,arcs='';
+function donut(entries,kind){
+ const tot=sum(entries,e=>e.v);if(!tot)return '<div class="empty">Belum ada '+(kind||'pemasukan')+'.</div>';const R=52,C=2*Math.PI*R;let off=0,arcs='';
  entries.forEach(e=>{const len=e.v/tot*C;arcs+=`<circle r="${R}" cx="70" cy="70" fill="none" stroke="${e.c}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(C-len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 70 70)"/>`;off+=len});
- return `<div class="row" style="align-items:center;gap:16px"><svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="Komposisi pemasukan"><circle r="${R}" cx="70" cy="70" fill="none" stroke="var(--track)" stroke-width="20"/>${arcs}<text x="70" y="66" text-anchor="middle" font-size="11" fill="currentColor" opacity=".7">Total</text><text x="70" y="84" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${D.settings.hide?'••••':esc(short(tot))}</text></svg>
+ return `<div class="row" style="align-items:center;gap:16px"><svg width="140" height="140" viewBox="0 0 140 140" role="img" aria-label="Komposisi ${kind||'pemasukan'}"><circle r="${R}" cx="70" cy="70" fill="none" stroke="var(--track)" stroke-width="20"/>${arcs}<text x="70" y="66" text-anchor="middle" font-size="11" fill="currentColor" opacity=".7">Total</text><text x="70" y="84" text-anchor="middle" font-size="13" font-weight="800" fill="currentColor">${D.settings.hide?'••••':esc(short(tot))}</text></svg>
  <div class="legend">${entries.map(e=>`<div><span class="sw" style="background:${e.c}"></span><span class="nm">${esc(e.n)}${e.x?' <span class="mini">tdk dihitung</span>':''}</span><b>${Math.round(e.v/tot*100)}%</b></div>`).join('')}</div></div>`;
 }
 function trend(set){
@@ -699,7 +744,7 @@ function reportsPage(){
  <div style="height:12px"></div>${summaryCard(s)}
  <div class="hint" style="margin:6px 4px 0">Saving rate hanya menghitung subkategori yang ditandai "dihitung di saving rate". Transfer, alokasi & saldo awal tidak dihitung.</div>
  <div class="section"><h2>Pemasukan per sumber</h2></div><div class="glass card">${donut(srcE)}</div>
- <div class="section"><h2>Pengeluaran per kategori</h2></div><div class="glass card" style="padding:6px 15px">${pE.length?pE.map(([pid,v])=>{const p=pk(pid);const cats={};s.outs.filter(t=>(t.pocketId||FREE)===pid).forEach(t=>cats[t.categoryId]=(cats[t.categoryId]||0)+t.amount);
+ <div class="section"><h2>Pengeluaran per kategori</h2></div><div class="glass card">${donut(pE.map(([pid,v])=>({n:pid===FREE?'Tanpa kantong':pk(pid).name,v,c:pid===FREE?'#64748B':pk(pid).color})),'pengeluaran')}</div><div class="glass card" style="padding:6px 15px">${pE.length?pE.map(([pid,v])=>{const p=pk(pid);const cats={};s.outs.filter(t=>(t.pocketId||FREE)===pid).forEach(t=>cats[t.categoryId]=(cats[t.categoryId]||0)+t.amount);
   return `<details><summary class="listrow" style="display:block"><div class="row">${circle(pid===FREE?'wallet':p.icon,pid===FREE?'#64748B':p.color,30)}<span class="grow" style="font-size:14px;font-weight:700">${esc(pid===FREE?'Tanpa kantong':p.name)}</span><b>${money(v)}</b><span class="chev">${ic('chev')}</span></div><div class="bar"><i style="width:${v/pMax*100}%;background:${pid===FREE?'#64748B':p.color}"></i></div></summary><div class="sub">${Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,cv])=>`<div><span>${esc(catOf(c).name)}</span><span>${money(cv)}</span></div>`).join('')}</div></details>`}).join(''):'<div class="empty">Belum ada pengeluaran.</div>'}</div>
  <div class="section"><h2>Top 5 subkategori</h2></div><div class="glass card" style="padding:4px 15px">${top.length?top.map(([c,v],k)=>`<div class="listrow"><span class="row" style="gap:10px">${circle(catOf(c).icon,pk(catOf(c).pocketId).color,30)}${k+1}. ${esc(catOf(c).name)}</span><b>${money(v)}</b></div>`).join(''):'<div class="empty">Belum ada pengeluaran.</div>'}</div>`;
  if(ui.rep.mode==='period'){const agg={};resets.forEach(t=>{const p=t.covered?t.to:t.from;agg[p]=(agg[p]||0)+(t.covered?-t.amount:t.amount)});const ent=Object.entries(agg);
@@ -999,6 +1044,7 @@ function demoData(){
 
 /* ================= ONBOARDING & MIGRASI ================= */
 function onboarding(){
+ D.settings.onboarded=true;save();
  sheet(`<div style="text-align:center;padding:8px 0 4px"><div style="width:72px;height:72px;margin:0 auto 10px;border-radius:22px;background:linear-gradient(145deg,#1A63E0,#0D47B8);display:grid;place-items:center;color:#FFC72C">${ic('trend','big')}</div><b style="font-size:22px">Selamat datang di Kantongku</b><p class="muted" style="font-size:14px;margin:6px 0 0">Catat cash flow per rekening, bagi gaji ke kantong, dan pantau laporanmu. Data tersimpan di HP ini saja.</p></div>
  <div class="field"><label for="oName">Nama panggilan</label><input id="oName" maxlength="30" placeholder="Nama kamu"></div>
  <div class="row"><div class="field grow"><label for="oSal">Gaji bulanan</label><input id="oSal" inputmode="numeric" placeholder="Rp0"></div><div class="field" style="width:110px"><label for="oDay">Tgl gajian</label><input id="oDay" type="number" min="1" max="31" value="27"></div></div>
@@ -1006,7 +1052,7 @@ function onboarding(){
  <div class="row"><div class="field grow" style="margin-top:0"><input id="oAcc" maxlength="30" placeholder="Akun, mis. BCA" aria-label="Nama akun"></div><div class="field grow" style="margin-top:0"><input id="oRek" maxlength="30" placeholder="Rekening, mis. Tahapan" aria-label="Nama rekening"></div></div>
  <div class="field" style="margin-top:0"><input id="oBal" inputmode="numeric" placeholder="Saldo saat ini (Rp0)" aria-label="Saldo saat ini"></div>
  <div class="hint" style="margin-top:-4px">Rekening lain (Jago, GoPay, tunai…) bisa ditambah nanti di tab Akun.</div>
- <div class="err" id="err"></div><button class="btn full" id="oGo">Mulai</button><button class="btn secondary full" style="margin-top:10px" id="oDemo">Coba dengan data contoh</button>`,s=>{
+ <div class="err" id="err"></div><button class="btn full" id="oGo">Mulai</button><button class="btn secondary full" style="margin-top:10px" id="oDemo">Coba dengan data contoh</button><button class="ghost full" style="margin-top:6px;width:100%" data-act="close">Lewati, atur nanti</button>`,s=>{
   const q=x=>s.querySelector(x);['#oSal','#oBal'].forEach(id=>q(id).oninput=e=>{const v=digits(e.target.value);e.target.value=v?rp(v):''});
   q('#oGo').onclick=()=>{const sal=digits(q('#oSal').value),an=q('#oAcc').value.trim(),rn=q('#oRek').value.trim();if(!sal)return q('#err').textContent='Isi gaji bulanan dulu (bisa diubah nanti).';if(!an||!rn)return q('#err').textContent='Isi nama akun dan rekening penerima gaji.';
    D.settings.name=q('#oName').value.trim();D.settings.onboarded=true;
@@ -1105,6 +1151,8 @@ if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catc
   D=migrateV1(saved);migrated=true;
  }else D=saved&&saved.v===2?normalize(saved):defaultData();
  recomputeResets();save();render();
+ const hasData=D.rekening.length||D.tx.length||D.settings.name;
+ if(!D.settings.onboarded&&hasData){D.settings.onboarded=true;save()}
  if(migrated)showMigrated();else if(!D.settings.onboarded)onboarding();
  window.KT={get data(){return D},ledger,sums,periods,periodFor,stats,pending,recomputeResets,demoData,migrateV1,rekBal,cell};
 })();
